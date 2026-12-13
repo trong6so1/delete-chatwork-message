@@ -9,6 +9,7 @@ export interface ChatworkMessage {
   accountId: string;
   sendTime: number; // Unix timestamp in seconds
   isDeleted: boolean;
+  isSystem?: boolean;
 }
 
 export interface MyMessageMeta {
@@ -34,6 +35,9 @@ export interface ExtensionState {
   myid: string | null;
   totalMessagesInRoom: number;
   myMessagesCount: number;
+  myDeletedMessagesCount: number;
+  otherDeletedMessagesCount: number;
+  unknownDeletedMessagesCount: number;
   scannedPages: number;
   deleteMode: DeleteMode | null;
   targetCount: number;
@@ -96,6 +100,7 @@ export type BackgroundToContentMessage =
       type: 'CW_FETCH_CHAT_PAGE';
       roomId: string;
       myid: string;
+      accessToken: string;
       firstChatId?: string;
     }
   | {

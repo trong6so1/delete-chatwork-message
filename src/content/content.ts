@@ -34,7 +34,8 @@ interface RawGatewayResponse {
   };
 }
 
-const GATEWAY_BASE_URL = 'https://www.chatwork.com/gateway.php';
+const GATEWAY_DIR_BASE_URL = 'https://www.chatwork.com/gateway';
+const GATEWAY_LEGACY_URL = 'https://www.chatwork.com/gateway.php';
 const GATEWAY_VERSION_PARAMS = '_v=1.80a&_av=5&ln=en';
 
 /**
@@ -86,7 +87,22 @@ function extractAuthFromDomAndStorage(): ContentAuthFallbackResponse {
     if (myid && accessToken) break;
   }
 
-  // 2. Fallback kiểm tra DOM attributes của Chatwork
+  // 2. Fallback kiểm tra performance resource URLs (/gateway/...?myid=...)
+  if (!myid && typeof performance?.getEntriesByType === 'function') {
+    const entries = performance.getEntriesByType('resource');
+    for (let i = entries.length - 1; i >= 0; i -= 1) {
+      const name = entries[i]?.name ?? '';
+      if (name.includes('/gateway')) {
+        const match = /[?&]myid=(\d+)/.exec(name);
+        if (match?.[1]) {
+          myid = match[1];
+          break;
+        }
+      }
+    }
+  }
+
+  // 3. Fallback kiểm tra DOM attributes của Chatwork
   if (!myid) {
     const myProfileEl = document.querySelector<HTMLElement>(
       '[data-aid], #_myStatusIcon[data-aid], ._avatar[data-aid]',
@@ -155,55 +171,96 @@ function normalizeChatItem(item: RawGatewayChatItem): ChatworkMessage | null {
         ? Math.floor(rawTime)
         : 0;
 
+  const rawMsg = typeof item.msg === 'string' ? item.msg.trim() : '';
+
   const isDeleted =
-    item.msg === '[deleted]' ||
+    rawMsg === '[deleted]' ||
     item.dlt === 1 ||
     item.dlt === true ||
     item.is_deleted === true;
+
+  // Tin nhắn hệ thống của Chatwork (vd: [info][dtext:chatroom_mychat_created][/info],
+  // thông báo tạo phòng/thêm thành viên...) không thể xóa bằng API delete_chat.
+  const isSystem =
+    !isDeleted &&
+    /^(?:\[info\])?\[dtext:chatroom_[a-z0-9_]+\](?:[\s\S]*?\[\/info\])?$/i.test(
+      rawMsg,
+    );
 
   return {
     id,
     accountId,
     sendTime,
     isDeleted,
+    isSystem,
   };
 }
 
-/**
- * Gọi internal gateway API của Chatwork để tải 1 trang lịch sử tin nhắn:
- * - Không truyền firstChatId -> cmd=load_chat (tải các tin mới nhất)
- * - Có truyền firstChatId    -> cmd=load_old_chat (phân trang lùi về quá khứ)
- */
-async function fetchChatPage(
-  roomId: string,
-  myid: string,
-  firstChatId?: string,
-): Promise<ContentFetchPageResponse> {
-  const url = firstChatId
-    ? `${GATEWAY_BASE_URL}?cmd=load_old_chat&myid=${encodeURIComponent(myid)}&${GATEWAY_VERSION_PARAMS}&room_id=${encodeURIComponent(roomId)}&first_chat_id=${encodeURIComponent(firstChatId)}`
-    : `${GATEWAY_BASE_URL}?cmd=load_chat&myid=${encodeURIComponent(myid)}&${GATEWAY_VERSION_PARAMS}&room_id=${encodeURIComponent(roomId)}&last_chat_id=0&first_chat_id=0&jump_to_chat_id=0&unread_num=0&file=0&desc=1`;
+function isNoTokenError(message?: string): boolean {
+  return Boolean(message && /no[\s_-]*token|invalid[\s_-]*token/i.test(message));
+}
 
-  try {
+/**
+ * Gửi POST request tới internal gateway của Chatwork kèm pdata={"_t": accessToken}.
+ * - Ưu tiên endpoint chuẩn hiện đại: /gateway/<cmd>.php?myid=...&_v=1.80a&_av=5&ln=en&...
+ * - Tự động fallback sang /gateway.php?cmd=<cmd>&... nếu gặp 404/405.
+ * - Tự động thử kèm query param &_t=... nếu server trả "NO TOKEN".
+ */
+async function postToChatworkGateway(
+  cmd: 'load_chat' | 'load_old_chat' | 'delete_chat',
+  myid: string,
+  accessToken: string,
+  extraQuery: string,
+): Promise<{
+  ok: boolean;
+  statusCode?: number;
+  parsed?: RawGatewayResponse;
+  error?: string;
+}> {
+  const baseParams = `myid=${encodeURIComponent(myid)}&${GATEWAY_VERSION_PARAMS}${extraQuery ? `&${extraQuery}` : ''}`;
+  const body = `pdata=${encodeURIComponent(JSON.stringify({ _t: accessToken }))}`;
+  const headers = {
+    'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+    'X-Requested-With': 'XMLHttpRequest',
+    Accept: 'application/json, text/javascript, */*; q=0.01',
+  };
+
+  const candidates = [
+    `${GATEWAY_DIR_BASE_URL}/${cmd}.php?${baseParams}`,
+    `${GATEWAY_LEGACY_URL}?cmd=${cmd}&${baseParams}`,
+    `${GATEWAY_DIR_BASE_URL}/${cmd}.php?${baseParams}&_t=${encodeURIComponent(accessToken)}`,
+    `${GATEWAY_LEGACY_URL}?cmd=${cmd}&${baseParams}&_t=${encodeURIComponent(accessToken)}`,
+  ];
+
+  let lastError = 'Không thể kết nối tới Chatwork gateway.';
+  let lastStatusCode: number | undefined;
+
+  for (let i = 0; i < candidates.length; i += 1) {
+    const url = candidates[i];
     const response = await fetch(url, {
-      method: 'GET',
+      method: 'POST',
       credentials: 'include',
-      headers: {
-        'X-Requested-With': 'XMLHttpRequest',
-        Accept: 'application/json, text/javascript, */*; q=0.01',
-      },
+      headers,
+      body,
     });
 
     if (!response.ok) {
+      lastStatusCode = response.status;
+      if (response.status === 429) {
+        return {
+          ok: false,
+          statusCode: 429,
+          error:
+            'Chatwork đang giới hạn tần suất (HTTP 429). Vui lòng thử lại sau ít phút.',
+        };
+      }
+      if ((response.status === 404 || response.status === 405) && i < candidates.length - 1) {
+        continue;
+      }
       return {
         ok: false,
-        messages: [],
-        rawCount: 0,
-        hasMoreHint: false,
         statusCode: response.status,
-        error:
-          response.status === 429
-            ? 'Chatwork đang giới hạn tần suất (HTTP 429). Vui lòng thử lại sau ít phút.'
-            : `Lỗi tải tin nhắn (HTTP ${response.status}).`,
+        error: `Lỗi gọi Chatwork gateway (HTTP ${response.status}).`,
       };
     }
 
@@ -214,27 +271,68 @@ async function fetchChatPage(
     } catch {
       return {
         ok: false,
-        messages: [],
-        rawCount: 0,
-        hasMoreHint: false,
         error:
-          'Không thể đọc phản hồi JSON từ Chatwork. Hãy đảm bảo bạn đã đăng nhập Chatwork.',
+          'Không thể đọc phản hồi JSON từ Chatwork. Hãy đảm bảo bạn đã đăng nhập Chatwork và tải lại trang (F5).',
       };
     }
 
     if (parsed.status?.success === false) {
+      const msg = parsed.status.message;
+      lastError =
+        msg ||
+        'Chatwork từ chối yêu cầu. Hãy kiểm tra phiên đăng nhập và quyền truy cập Room ID này.';
+      if (isNoTokenError(msg) && i < candidates.length - 1) {
+        continue;
+      }
+      return {
+        ok: false,
+        parsed,
+        error: isNoTokenError(msg)
+          ? `Chatwork báo lỗi token (${msg}). Hãy tải lại trang Chatwork (F5) rồi thử lại.`
+          : lastError,
+      };
+    }
+
+    return { ok: true, parsed };
+  }
+
+  return {
+    ok: false,
+    statusCode: lastStatusCode,
+    error: lastError,
+  };
+}
+
+/**
+ * Gọi internal gateway API của Chatwork để tải 1 trang lịch sử tin nhắn:
+ * - Không truyền firstChatId -> load_chat (tải các tin mới nhất)
+ * - Có truyền firstChatId    -> load_old_chat (phân trang lùi về quá khứ)
+ */
+async function fetchChatPage(
+  roomId: string,
+  myid: string,
+  accessToken: string,
+  firstChatId?: string,
+): Promise<ContentFetchPageResponse> {
+  const cmd = firstChatId ? 'load_old_chat' : 'load_chat';
+  const extraQuery = firstChatId
+    ? `room_id=${encodeURIComponent(roomId)}&first_chat_id=${encodeURIComponent(firstChatId)}`
+    : `room_id=${encodeURIComponent(roomId)}&last_chat_id=0&first_chat_id=0&jump_to_chat_id=0&unread_num=0&file=0&desc=1`;
+
+  try {
+    const res = await postToChatworkGateway(cmd, myid, accessToken, extraQuery);
+    if (!res.ok || !res.parsed) {
       return {
         ok: false,
         messages: [],
         rawCount: 0,
         hasMoreHint: false,
-        error:
-          parsed.status.message ||
-          'Chatwork từ chối yêu cầu. Hãy kiểm tra quyền truy cập Room ID này.',
+        statusCode: res.statusCode,
+        error: res.error || 'Không thể tải danh sách tin nhắn từ Chatwork.',
       };
     }
 
-    const chatList = parsed.result?.chat_list ?? [];
+    const chatList = res.parsed.result?.chat_list ?? [];
     const messages = chatList
       .map(normalizeChatItem)
       .filter((msg): msg is ChatworkMessage => msg !== null);
@@ -243,7 +341,7 @@ async function fetchChatPage(
       ok: true,
       messages,
       rawCount: chatList.length,
-      hasMoreHint: parsed.result?.has_old !== false && chatList.length > 0,
+      hasMoreHint: res.parsed.result?.has_old !== false && chatList.length > 0,
     };
   } catch (err) {
     return {
@@ -260,7 +358,7 @@ async function fetchChatPage(
 }
 
 /**
- * Gọi internal gateway API của Chatwork để xóa 1 tin nhắn (cmd=delete_chat).
+ * Gọi internal gateway API của Chatwork để xóa 1 tin nhắn (delete_chat).
  */
 async function deleteSingleMessage(
   roomId: string,
@@ -268,48 +366,20 @@ async function deleteSingleMessage(
   accessToken: string,
   chatId: string,
 ): Promise<ContentDeleteMessageResponse> {
-  const url = `${GATEWAY_BASE_URL}?cmd=delete_chat&myid=${encodeURIComponent(myid)}&${GATEWAY_VERSION_PARAMS}&room_id=${encodeURIComponent(roomId)}&chat_id=${encodeURIComponent(chatId)}`;
-  const body = `pdata=${encodeURIComponent(JSON.stringify({ _t: accessToken }))}`;
+  const extraQuery = `room_id=${encodeURIComponent(roomId)}&chat_id=${encodeURIComponent(chatId)}`;
 
   try {
-    const response = await fetch(url, {
-      method: 'POST',
-      credentials: 'include',
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
-        'X-Requested-With': 'XMLHttpRequest',
-        Accept: 'application/json, text/javascript, */*; q=0.01',
-      },
-      body,
-    });
-
-    if (!response.ok) {
+    const res = await postToChatworkGateway(
+      'delete_chat',
+      myid,
+      accessToken,
+      extraQuery,
+    );
+    if (!res.ok) {
       return {
         ok: false,
-        statusCode: response.status,
-        error:
-          response.status === 429
-            ? 'Bị giới hạn tốc độ (HTTP 429 Too Many Requests).'
-            : `Xóa thất bại (HTTP ${response.status}).`,
-      };
-    }
-
-    const rawText = await response.text();
-    let parsed: RawGatewayResponse;
-    try {
-      parsed = safeParseGatewayJson(rawText);
-    } catch {
-      return {
-        ok: false,
-        error: 'Phản hồi xóa tin nhắn không hợp lệ (có thể phiên đã hết hạn).',
-      };
-    }
-
-    if (parsed.status?.success === false) {
-      return {
-        ok: false,
-        error:
-          parsed.status.message || 'Chatwork từ chối xóa tin nhắn này.',
+        statusCode: res.statusCode,
+        error: res.error || 'Chatwork từ chối xóa tin nhắn này.',
       };
     }
 
@@ -352,6 +422,7 @@ if (!window.__CW_BULK_DELETER_CONTENT_LOADED__) {
           void fetchChatPage(
             message.roomId,
             message.myid,
+            message.accessToken,
             message.firstChatId,
           ).then(sendResponse);
           return true;

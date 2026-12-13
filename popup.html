@@ -129,39 +129,71 @@
         </section>
 
         <!-- Stats Summary Cards -->
-        <section class="grid grid-cols-2 gap-2.5">
-          <div
-            class="rounded-xl border border-slate-200/80 bg-white px-3 py-2.5 shadow-sm"
-          >
-            <p class="text-[11px] font-medium text-slate-500">
-              Tổng tin trong room
-            </p>
-            <p
-              id="statTotalRoom"
-              class="mt-0.5 text-lg font-bold tracking-tight text-slate-900 tabular-nums"
+        <section class="flex flex-col gap-2">
+          <div class="grid grid-cols-2 gap-2">
+            <div
+              class="rounded-xl border border-slate-200/80 bg-white px-3 py-2 shadow-sm"
             >
-              —
-            </p>
-          </div>
-          <div
-            class="rounded-xl border border-rose-200/70 bg-rose-50/40 px-3 py-2.5 shadow-sm"
-          >
-            <div class="flex items-center justify-between">
-              <p class="text-[11px] font-medium text-rose-700">
-                Tin nhắn của tôi
+              <p class="text-[11px] font-medium text-slate-500">
+                Tổng tin trong room
               </p>
-              <span
-                id="myIdBadge"
-                class="hidden font-mono text-[10px] text-rose-500"
-              ></span>
+              <p
+                id="statTotalRoom"
+                class="mt-0.5 text-lg font-bold tracking-tight text-slate-900 tabular-nums"
+              >
+                —
+              </p>
             </div>
-            <p
-              id="statMyMessages"
-              class="mt-0.5 text-lg font-bold tracking-tight text-rose-600 tabular-nums"
+            <div
+              class="rounded-xl border border-rose-200/70 bg-rose-50/40 px-3 py-2 shadow-sm"
             >
-              —
-            </p>
+              <div class="flex items-center justify-between gap-1">
+                <p class="text-[11px] font-medium text-rose-700">
+                  Tin nhắn của tôi
+                </p>
+                <span
+                  id="myIdBadge"
+                  class="hidden font-mono text-[10px] text-rose-500"
+                ></span>
+              </div>
+              <p
+                id="statMyMessages"
+                class="mt-0.5 text-lg font-bold tracking-tight text-rose-600 tabular-nums"
+              >
+                —
+              </p>
+            </div>
+            <div
+              class="rounded-xl border border-amber-200/70 bg-amber-50/40 px-3 py-2 shadow-sm"
+            >
+              <p class="text-[11px] font-medium text-amber-700">
+                Đã xóa (của tôi)
+              </p>
+              <p
+                id="statMyDeleted"
+                class="mt-0.5 text-base font-bold tracking-tight text-amber-700 tabular-nums"
+              >
+                —
+              </p>
+            </div>
+            <div
+              class="rounded-xl border border-slate-200/80 bg-slate-100/70 px-3 py-2 shadow-sm"
+            >
+              <p class="text-[11px] font-medium text-slate-600">
+                Đã xóa (người khác)
+              </p>
+              <p
+                id="statOtherDeleted"
+                class="mt-0.5 text-base font-bold tracking-tight text-slate-700 tabular-nums"
+              >
+                —
+              </p>
+            </div>
           </div>
+          <p
+            id="unknownDeletedNote"
+            class="hidden px-1 text-[10px] text-slate-500"
+          ></p>
         </section>
 
         <!-- Date Range Filter & Delete Controls -->

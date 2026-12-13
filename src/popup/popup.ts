@@ -40,6 +40,9 @@ const btnScanLabel = getEl<HTMLSpanElement>('btnScanLabel');
 
 const statTotalRoom = getEl<HTMLParagraphElement>('statTotalRoom');
 const statMyMessages = getEl<HTMLParagraphElement>('statMyMessages');
+const statMyDeleted = getEl<HTMLParagraphElement>('statMyDeleted');
+const statOtherDeleted = getEl<HTMLParagraphElement>('statOtherDeleted');
+const unknownDeletedNote = getEl<HTMLParagraphElement>('unknownDeletedNote');
 const myIdBadge = getEl<HTMLSpanElement>('myIdBadge');
 
 const startDateInput = getEl<HTMLInputElement>('startDateInput');
@@ -229,9 +232,26 @@ function renderState(): void {
   if (currentState.roomId && currentState.phase !== 'idle') {
     statTotalRoom.textContent = formatNumber(currentState.totalMessagesInRoom);
     statMyMessages.textContent = formatNumber(currentState.myMessagesCount);
+    statMyDeleted.textContent = formatNumber(
+      currentState.myDeletedMessagesCount ?? 0,
+    );
+    statOtherDeleted.textContent = formatNumber(
+      currentState.otherDeletedMessagesCount ?? 0,
+    );
+
+    const unknownDeleted = currentState.unknownDeletedMessagesCount ?? 0;
+    if (unknownDeleted > 0) {
+      unknownDeletedNote.textContent = `+ ${formatNumber(unknownDeleted)} tin đã xóa không rõ người gửi (Chatwork ẩn ID).`;
+      unknownDeletedNote.classList.remove('hidden');
+    } else {
+      unknownDeletedNote.classList.add('hidden');
+    }
   } else {
     statTotalRoom.textContent = '—';
     statMyMessages.textContent = '—';
+    statMyDeleted.textContent = '—';
+    statOtherDeleted.textContent = '—';
+    unknownDeletedNote.classList.add('hidden');
   }
 
   if (currentState.myid) {

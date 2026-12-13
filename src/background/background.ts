@@ -17,6 +17,7 @@ import type {
 import {
   abortableSleep,
   compareMessageIdAsc,
+  computeMessageStats,
   createInitialState,
   DELETE_DELAY_MAX_MS,
   DELETE_DELAY_MIN_MS,
@@ -71,7 +72,10 @@ async function ensureHydrated(): Promise<void> {
       STORAGE_MESSAGES_KEY,
     ]);
     if (stored[STORAGE_STATE_KEY]) {
-      const saved = stored[STORAGE_STATE_KEY] as ExtensionState;
+      const saved: ExtensionState = {
+        ...createInitialState(),
+        ...(stored[STORAGE_STATE_KEY] as Partial<ExtensionState>),
+      };
       // Nếu SW từng bị dừng đột ngột khi đang chạy, reset về trạng thái an toàn
       if (
         (saved.phase === 'scanning' || saved.phase === 'deleting') &&
@@ -244,14 +248,31 @@ async function extractChatworkAuth(): Promise<ChatworkAuth> {
           w.ACCESS_TOKEN ??
           cw?.access_token ??
           cw?.ACCESS_TOKEN ??
+          cw?.token ??
           w.access_token ??
           null;
 
+        let detectedMyId =
+          rawMyId !== null && rawMyId !== undefined
+            ? String(rawMyId).trim()
+            : null;
+
+        if (!detectedMyId && typeof performance?.getEntriesByType === 'function') {
+          const entries = performance.getEntriesByType('resource');
+          for (let i = entries.length - 1; i >= 0; i -= 1) {
+            const name = entries[i]?.name ?? '';
+            if (name.includes('/gateway')) {
+              const m = /[?&]myid=(\d+)/.exec(name);
+              if (m?.[1]) {
+                detectedMyId = m[1];
+                break;
+              }
+            }
+          }
+        }
+
         return {
-          myid:
-            rawMyId !== null && rawMyId !== undefined
-              ? String(rawMyId).trim()
-              : null,
+          myid: detectedMyId,
           accessToken:
             typeof rawToken === 'string' && rawToken.trim().length > 0
               ? rawToken.trim()
@@ -318,6 +339,9 @@ async function runScanJob(rawRoomUrl: string): Promise<void> {
       roomId,
       totalMessagesInRoom: 0,
       myMessagesCount: 0,
+      myDeletedMessagesCount: 0,
+      otherDeletedMessagesCount: 0,
+      unknownDeletedMessagesCount: 0,
       scannedPages: 0,
       deleteMode: null,
       targetCount: 0,
@@ -348,15 +372,14 @@ async function runScanJob(rawRoomUrl: string): Promise<void> {
       }
 
       page += 1;
-      const pageRes = await sendToContent<ContentFetchPageResponse>(
-        auth.tabId,
-        {
+      const pageRes: ContentFetchPageResponse =
+        await sendToContent<ContentFetchPageResponse>(auth.tabId, {
           type: 'CW_FETCH_CHAT_PAGE',
           roomId,
           myid: auth.myid,
+          accessToken: auth.accessToken,
           firstChatId: nextFirstChatId,
-        },
-      );
+        });
 
       if (!pageRes.ok) {
         if (pageRes.statusCode === 429) {
@@ -390,13 +413,16 @@ async function runScanJob(rawRoomUrl: string): Promise<void> {
       }
 
       scannedMessages = Array.from(uniqueMap.values());
-      const myCount = filterMyActiveMessages(scannedMessages, auth.myid).length;
+      const stats = computeMessageStats(scannedMessages, auth.myid);
 
       await updateState({
-        totalMessagesInRoom: scannedMessages.length,
-        myMessagesCount: myCount,
+        totalMessagesInRoom: stats.totalActive,
+        myMessagesCount: stats.myActive,
+        myDeletedMessagesCount: stats.myDeleted,
+        otherDeletedMessagesCount: stats.otherDeleted,
+        unknownDeletedMessagesCount: stats.unknownDeleted,
         scannedPages: page,
-        statusMessage: `Đang quét trang ${page}... (${formatNumber(scannedMessages.length)} tin nhắn, của bạn: ${formatNumber(myCount)})`,
+        statusMessage: `Đang quét trang ${page}... (${formatNumber(stats.totalActive)} tin nhắn, của bạn: ${formatNumber(stats.myActive)})`,
       });
 
       // Điều kiện dừng phân trang
@@ -424,36 +450,37 @@ async function runScanJob(rawRoomUrl: string): Promise<void> {
       await abortableSleep(scanDelay, controller.signal);
     }
 
-    const finalMyCount = filterMyActiveMessages(
-      scannedMessages,
-      auth.myid,
-    ).length;
+    const finalStats = computeMessageStats(scannedMessages, auth.myid);
 
     await updateState(
       {
         phase: 'scanned',
-        totalMessagesInRoom: scannedMessages.length,
-        myMessagesCount: finalMyCount,
+        totalMessagesInRoom: finalStats.totalActive,
+        myMessagesCount: finalStats.myActive,
+        myDeletedMessagesCount: finalStats.myDeleted,
+        otherDeletedMessagesCount: finalStats.otherDeleted,
+        unknownDeletedMessagesCount: finalStats.unknownDeleted,
         errorMessage: null,
         statusMessage:
-          finalMyCount > 0
-            ? `Quét hoàn tất! Tìm thấy ${formatNumber(finalMyCount)} tin nhắn của bạn có thể xóa.`
+          finalStats.myActive > 0
+            ? `Quét hoàn tất! Tìm thấy ${formatNumber(finalStats.myActive)} tin nhắn của bạn có thể xóa.`
             : 'Quét hoàn tất! Không có tin nhắn nào của bạn trong room này.',
       },
       true,
     );
   } catch (err) {
     if (isAbortError(err)) {
-      const currentMyCount = state.myid
-        ? filterMyActiveMessages(scannedMessages, state.myid).length
-        : 0;
+      const currentStats = computeMessageStats(scannedMessages, state.myid);
       await updateState(
         {
           phase: scannedMessages.length > 0 ? 'scanned' : 'stopped',
-          totalMessagesInRoom: scannedMessages.length,
-          myMessagesCount: currentMyCount,
+          totalMessagesInRoom: currentStats.totalActive,
+          myMessagesCount: currentStats.myActive,
+          myDeletedMessagesCount: currentStats.myDeleted,
+          otherDeletedMessagesCount: currentStats.otherDeleted,
+          unknownDeletedMessagesCount: currentStats.unknownDeleted,
           errorMessage: null,
-          statusMessage: `Đã dừng quét ở trang ${state.scannedPages}. Đã tải ${formatNumber(scannedMessages.length)} tin nhắn.`,
+          statusMessage: `Đã dừng quét ở trang ${state.scannedPages}. Đã tải ${formatNumber(currentStats.totalActive)} tin nhắn.`,
         },
         true,
       );
@@ -609,13 +636,14 @@ async function runDeleteJob(
         failedCount += 1;
       }
 
-      const remainingMyCount = filterMyActiveMessages(
-        scannedMessages,
-        auth.myid,
-      ).length;
+      const currentStats = computeMessageStats(scannedMessages, auth.myid);
 
       await updateState({
-        myMessagesCount: remainingMyCount,
+        totalMessagesInRoom: currentStats.totalActive,
+        myMessagesCount: currentStats.myActive,
+        myDeletedMessagesCount: currentStats.myDeleted,
+        otherDeletedMessagesCount: currentStats.otherDeleted,
+        unknownDeletedMessagesCount: currentStats.unknownDeleted,
         processedCount,
         deletedCount,
         failedCount,
@@ -632,15 +660,16 @@ async function runDeleteJob(
       }
     }
 
-    const finalRemaining = filterMyActiveMessages(
-      scannedMessages,
-      auth.myid,
-    ).length;
+    const finalStats = computeMessageStats(scannedMessages, auth.myid);
 
     await updateState(
       {
         phase: 'completed',
-        myMessagesCount: finalRemaining,
+        totalMessagesInRoom: finalStats.totalActive,
+        myMessagesCount: finalStats.myActive,
+        myDeletedMessagesCount: finalStats.myDeleted,
+        otherDeletedMessagesCount: finalStats.otherDeleted,
+        unknownDeletedMessagesCount: finalStats.unknownDeleted,
         processedCount,
         deletedCount,
         failedCount,
@@ -653,15 +682,17 @@ async function runDeleteJob(
       true,
     );
   } catch (err) {
-    const remainingMyCount = state.myid
-      ? filterMyActiveMessages(scannedMessages, state.myid).length
-      : state.myMessagesCount;
+    const currentStats = computeMessageStats(scannedMessages, state.myid);
 
     if (isAbortError(err)) {
       await updateState(
         {
           phase: 'stopped',
-          myMessagesCount: remainingMyCount,
+          totalMessagesInRoom: currentStats.totalActive,
+          myMessagesCount: currentStats.myActive,
+          myDeletedMessagesCount: currentStats.myDeleted,
+          otherDeletedMessagesCount: currentStats.otherDeleted,
+          unknownDeletedMessagesCount: currentStats.unknownDeleted,
           processedCount,
           deletedCount,
           failedCount,
@@ -674,7 +705,11 @@ async function runDeleteJob(
       await updateState(
         {
           phase: 'error',
-          myMessagesCount: remainingMyCount,
+          totalMessagesInRoom: currentStats.totalActive,
+          myMessagesCount: currentStats.myActive,
+          myDeletedMessagesCount: currentStats.myDeleted,
+          otherDeletedMessagesCount: currentStats.otherDeleted,
+          unknownDeletedMessagesCount: currentStats.unknownDeleted,
           processedCount,
           deletedCount,
           failedCount,

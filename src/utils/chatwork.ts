@@ -148,8 +148,70 @@ export function validateDateRange(
   };
 }
 
+export interface MessageStats {
+  totalActive: number;
+  myActive: number;
+  myDeleted: number;
+  otherDeleted: number;
+  unknownDeleted: number;
+}
+
 /**
- * Lọc danh sách tin nhắn thuộc về tài khoản hiện tại và chưa bị xóa trước đó.
+ * Thống kê đầy đủ tin nhắn trong room:
+ * - totalActive: Tổng tin nhắn đang hiển thị (không tính [deleted] và tin hệ thống)
+ * - myActive: Tin nhắn của tôi đang hiển thị (có thể xóa)
+ * - myDeleted: Tin nhắn đã xóa thuộc về tôi (aid === myid)
+ * - otherDeleted: Tin nhắn đã xóa của người khác (aid hợp lệ và aid !== myid)
+ * - unknownDeleted: Tin nhắn đã xóa nhưng Chatwork không trả về aid
+ */
+export function computeMessageStats(
+  messages: ChatworkMessage[],
+  myid: string | null,
+): MessageStats {
+  const normalizedMyId = myid ? String(myid).trim() : '';
+  let totalActive = 0;
+  let myActive = 0;
+  let myDeleted = 0;
+  let otherDeleted = 0;
+  let unknownDeleted = 0;
+
+  for (const msg of messages) {
+    const aid = String(msg.accountId ?? '').trim();
+    const hasValidAid = aid.length > 0 && aid !== '0';
+    const isMine = normalizedMyId.length > 0 && aid === normalizedMyId;
+
+    if (msg.isDeleted) {
+      if (isMine) {
+        myDeleted += 1;
+      } else if (hasValidAid) {
+        otherDeleted += 1;
+      } else {
+        unknownDeleted += 1;
+      }
+      continue;
+    }
+
+    if (msg.isSystem) {
+      continue;
+    }
+
+    totalActive += 1;
+    if (isMine) {
+      myActive += 1;
+    }
+  }
+
+  return {
+    totalActive,
+    myActive,
+    myDeleted,
+    otherDeleted,
+    unknownDeleted,
+  };
+}
+
+/**
+ * Lọc danh sách tin nhắn thuộc về tài khoản hiện tại, chưa bị xóa và không phải tin hệ thống.
  */
 export function filterMyActiveMessages(
   messages: ChatworkMessage[],
@@ -157,7 +219,10 @@ export function filterMyActiveMessages(
 ): ChatworkMessage[] {
   const normalizedMyId = String(myid).trim();
   return messages.filter(
-    (msg) => String(msg.accountId).trim() === normalizedMyId && !msg.isDeleted,
+    (msg) =>
+      String(msg.accountId).trim() === normalizedMyId &&
+      !msg.isDeleted &&
+      !msg.isSystem,
   );
 }
 
@@ -233,6 +298,9 @@ export function createInitialState(): ExtensionState {
     myid: null,
     totalMessagesInRoom: 0,
     myMessagesCount: 0,
+    myDeletedMessagesCount: 0,
+    otherDeletedMessagesCount: 0,
+    unknownDeletedMessagesCount: 0,
     scannedPages: 0,
     deleteMode: null,
     targetCount: 0,
